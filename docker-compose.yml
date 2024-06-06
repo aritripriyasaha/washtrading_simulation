@@ -1,0 +1,104 @@
+services:
+  entity0-tm-node:
+    container_name: entity0-tm-node
+    image: "tendermint/localnode"
+    ports:
+      - "26656-26657"
+    environment:
+      - ID=0
+      - LOG=${LOG:-tendermint.log}
+    volumes:
+      - ./shared:/tendermint:Z
+    command: node --proxy_app=tcp://entity0-app:26658
+    networks:
+      localnet:
+        ipv4_address: 192.168.10.100
+
+  entity0-app:
+    container_name: entity0-app
+    image: "chiplet-trust-eval"
+    ports:
+      - "26658"
+    networks:
+      localnet:
+        ipv4_address: 192.168.10.200
+
+  entity1-tm-node:
+    container_name: entity1-tm-node
+    image: "tendermint/localnode"
+    ports:
+      - "26656-26657"
+    environment:
+      - ID=1
+      - LOG=${LOG:-tendermint.log}
+    volumes:
+      - ./shared:/tendermint:Z
+    command: node --proxy_app=tcp://entity1-app:26658
+    networks:
+      localnet:
+        ipv4_address: 192.168.10.101
+
+  entity1-app:
+    container_name: entity1-app
+    image: "chiplet-trust-eval"
+    ports:
+      - "26658"
+    networks:
+      localnet:
+        ipv4_address: 192.168.10.201
+
+  entity2-tm-node:
+    container_name: entity2-tm-node
+    image: "tendermint/localnode"
+    ports:
+      - "26656-26657"
+    environment:
+      - ID=2
+      - LOG=${LOG:-tendermint.log}
+    volumes:
+      - ./shared:/tendermint:Z
+    command: node --proxy_app=tcp://entity2-app:26658
+    networks:
+      localnet:
+        ipv4_address: 192.168.10.102
+
+  entity2-app:
+    container_name: entity2-app
+    image: "chiplet-trust-eval"
+    ports:
+      - "26658"
+    networks:
+      localnet:
+        ipv4_address: 192.168.10.202
+
+  entity3-tm-node:
+    container_name: entity3-tm-node
+    image: "tendermint/localnode"
+    ports:
+      - "26656-26657"
+    environment:
+      - ID=3
+      - LOG=${LOG:-tendermint.log}
+    volumes:
+      - ./shared:/tendermint:Z
+    command: node --proxy_app=tcp://entity3-app:26658
+    networks:
+      localnet:
+        ipv4_address: 192.168.10.103
+
+  entity3-app:
+    container_name: entity3-app
+    image: "chiplet-trust-eval"
+    ports:
+      - "26658"
+    networks:
+      localnet:
+        ipv4_address: 192.168.10.203
+
+networks:
+  localnet:
+    driver: bridge
+    ipam:
+      driver: default
+      config:
+        - subnet: 192.168.10.0/24
