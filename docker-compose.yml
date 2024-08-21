@@ -3,7 +3,7 @@ services:
     container_name: entity0-tm-node
     image: "tendermint/localnode"
     ports:
-      - "26656-26657"
+      - "26890-26891:26656-26657"
     environment:
       - ID=0
       - LOG=${LOG:-tendermint.log}

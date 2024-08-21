@@ -7,46 +7,56 @@ import time
 
 
 parameters = [
-    "0=memory123=none=none=none",
-    "1=memory123=DeviceID221=Manufacturer1=none",
-    "device_transfer=none=DeviceID221=Manufacturer1=Distributor1",
-    "ownership_confirm=none=DeviceID221=Distributor1=none",
-    "device_transfer=none=DeviceID221=Distributor1=Distributor2",
-    "ownership_confirm=none=DeviceID221=Distributor2=none",
-    "device_transfer=none=DeviceID221=Distributor2=SystemIntegrator1",
-    "ownership_confirm=none=DeviceID221=SystemIntegrator1=none",
-    "reward=none=DeviceID221=SystemIntegrator1=none",
-    "0=memory12=none=none=none", #new
-    "1=memory12=DeviceID21=Manufacturer1=none",
-    "device_transfer=none=DeviceID21=Manufacturer1=Distributor1",
-    "ownership_confirm=none=DeviceID21=Distributor1=none",
-    "device_transfer=none=DeviceID21=Distributor1=Distributor3",
-    "ownership_confirm=none=DeviceID21=Distributor3=none",
-    "device_transfer=none=DeviceID21=Distributor3=SystemIntegrator2",
-    "ownership_confirm=none=DeviceID21=SystemIntegrator2=none",
-    "reward=none=DeviceID21=SystemIntegrator2=none",
-    "0=memory1=none=none=none", #new
-    "1=memory1=DeviceID1=Manufacturer1=none",
-    "device_transfer=none=DeviceID1=Manufacturer1=Distributor1",
-    "ownership_confirm=none=DeviceID1=Distributor1=none",
-    "device_transfer=none=DeviceID1=Distributor1=Distributor3",
-    "ownership_confirm=none=DeviceID1=Distributor3=none",
-    "device_transfer=none=DeviceID1=Distributor3=SystemIntegrator2",
-    "ownership_confirm=none=DeviceID1=SystemIntegrator2=none",
-    "punish=none=DeviceID1=SystemIntegrator2=none",
+    "RegisterType=Manufacturer1=manufacturer=Memory",
+    "ICCreAReg=Manufacturer1=manufacturer=Memory=ID1",
+    "ICCreAReg=Manufacturer1=manufacturer=Memory=ID2",
+    "ICCreAReg=Manufacturer1=manufacturer=Memory=ID3",
+    "TransferICs=Manufacturer1=manufacturer=3=ID1|ID2|ID3=Distributor1",
+    "TransferConfirmation=Distributor1=distributor=3=ID1|ID2|ID3",
+    "TransferICs=Distributor1=distributor=1=ID1=Distributor2",
+    "TransferConfirmation=Distributor2=distributor=1=ID1",
+    "TransferICs=Distributor2=distributor=1=ID1=SI1",
+    "TransferConfirmation=SI1=systemintegrator=1=ID1",
+    "Report=0=SI1=systemintegrator=ID1"
     ]
 
-url = 'http://localhost:26891/broadcast_tx_commit'
+def send_tx():
+    url = 'http://localhost:26657/broadcast_tx_commit'
 
-for param in parameters:
-    try:
-        full_url = f'{url}?tx="{param}"'
-        print("fullurl",full_url)
-        response = requests.get(full_url)
-        print("response", response.text)
-        if response.status_code != 200:
-            print("Error:", response.text)
-    except Exception as e:
-        print(f"Exception occurred: {str(e)}")
-    time.sleep(1)
+    for param in parameters:
+        try:
+            full_url = f'{url}?tx="{param}"'
+            print("fullurl",full_url)
+            response = requests.get(full_url)
+            print("response", response.text)
+            if response.status_code != 200:
+                print("Error:", response.text)
+        except Exception as e:
+            print(f"Exception occurred: {str(e)}")
+        time.sleep(1)
 
+parameters_query = [
+    "Verify=ID1",
+    "reputation_query=Manufacturer1"
+    ]
+
+def get_tx():
+    url_query = "http://localhost:26657/abci_query"
+    for param in parameters_query:
+        try:
+            full_url = f'{url_query}?data="{param}"'
+            print("fullurl",full_url)
+            response = requests.get(full_url)
+            print("response", response.text)
+            if response.status_code != 200:
+                print("Error:", response.text)
+            res_json = response.json()["result"]
+            print("resjson",res_json)
+            value = b64decode(res_json["response"]["value"].encode("utf-8")).decode("utf-8")
+            print(value)
+        except Exception as e:
+            print(f"Exception occurred: {str(e)}")
+        time.sleep(1)
+
+send_tx()
+get_tx()
