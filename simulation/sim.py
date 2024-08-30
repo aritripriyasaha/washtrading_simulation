@@ -1,15 +1,11 @@
 from __future__ import annotations
-import argparse
-import cProfile
-import pstats
 from dataclasses import dataclass, field
 from enum import Enum
 import random
-from pprint import pprint
 import logging
-from datetime import datetime
 import os
 import pathlib
+import pickle
 from tqdm import tqdm
 
 thisdir = pathlib.Path(os.path.dirname(os.path.realpath(__file__)))
@@ -18,6 +14,30 @@ thisdir = pathlib.Path(os.path.dirname(os.path.realpath(__file__)))
 class Trust(Enum):
     TRUSTED = True
     UNTRUSTED = False
+
+
+class SimDefaults(Enum):
+    DEF_NUM_CHIPLET_MAN = 100
+    DEF_NUM_CHIPLET_DIST = 1000
+    DEF_NUM_IC_MAN = 100
+    DEF_NUM_IC_DIST = 500
+    DEF_NUM_END_USERS = 1
+    DEF_NUM_TRUSTED_CONSORTIUMS = 2
+    DEF_NUM_UNTRUSTED_CONSORTIUMS = 2
+    DEF_NUM_ITERATIONS = 100000
+    DEF_MIN_CHIPLETS_PER_IC = 2
+    DEF_MAX_CHIPLETS_PER_IC = 16
+    DEF_MAX_INTERMEDIARY_SALES = 3
+    DEF_CHIPLET_COST = 100
+    DEF_RESALE_MARKUP = 1.15
+    DEF_IC_MAN_MARKUP = 1.40
+    DEF_DEFECT_PROB = {
+        Trust.TRUSTED: 0.001,
+        Trust.UNTRUSTED: 0.01
+    }
+    DEF_ICM_FIND_DEFECT_PROB = 0.9  # Assume SI always detects defective ICs
+    DEF_NUM_CHIPS_PER_TX_MIN = 10
+    DEF_NUM_CHIPS_PER_TX_MAX = 100
 
 
 class EntityType(Enum):
@@ -42,92 +62,134 @@ class Entity:
 
 
 class Reputation:
-    def __init__(self, logger: logging.Logger):
-        self.logger = logger
-        self.zero_penalty_reputation = 0
-        self.reputation = 0
-        self.history = []
+    def __init__(self):
+        self.ideal_reputation: dict[int, float] = {0: 0}
+        self.reputation: dict[int, float] = {0: 0}
+        self.history = [(0, 'start', 0)]
 
-    def penalize(self, amount):
-        self.reputation -= amount
-        self.history.append(
-            ('penalize', amount)
+    def penalize(self, n_iter: int, md_factor: float, ideal_reward_amount: int):
+        amount = self.latest_rep*md_factor
+        self.reputation[n_iter] = self.latest_rep-amount
+        self.ideal_reputation[n_iter] = (
+            self.latest_ideal_rep+ideal_reward_amount
         )
-        self.logger.debug(
-            f"Penalized by amount {amount}; "
-            f"new rep {self.reputation} normalized_rep {self.normalized_reputation}"
+        self.history.append(
+            (n_iter, 'penalize', md_factor, amount)
         )
 
-    def reward(self, amount):
-        self.reputation += amount
-        self.zero_penalty_reputation += amount
-        self.history.append(
-            ('reward', amount)
+    def reward(self, n_iter: int, amount: int):
+        self.reputation[n_iter] = self.latest_rep+amount
+        self.ideal_reputation[n_iter] = (
+            self.latest_ideal_rep+amount
         )
-        self.logger.debug(
-            f"Rewarded by amount {amount}; "
-            f"new rep {self.reputation} normalized_rep {self.normalized_reputation}"
+        self.history.append(
+            (n_iter, 'reward', amount)
         )
 
     @property
+    def latest_iter(self):
+        return self.history[-1][0]
+
+    @property
+    def latest_rep(self):
+        return self.reputation[self.latest_iter]
+
+    @property
+    def latest_ideal_rep(self):
+        return self.ideal_reputation[self.latest_iter]
+
+    @property
     def normalized_reputation(self):
-        return 0 if self.zero_penalty_reputation == 0 else (
-            self.reputation/self.zero_penalty_reputation
+        return 1 if self.latest_ideal_rep == 0 else (
+            self.latest_rep/self.latest_ideal_rep
         )
 
 
-# Constants
-NUM_CHIPLET_MAN = 100
-NUM_CHIPLET_DIST = 10000
-NUM_IC_MAN = 1000
-NUM_IC_DIST = 2000
-NUM_END_USERS = 1
-NUM_TRUSTED_CONSORTIUMS = 2
-NUM_UNTRUSTED_CONSORTIUMS = 2
-NUM_ROUNDS = 100000
-MIN_CHIPLETS_PER_IC = 2
-MAX_CHIPLETS_PER_IC = 16
-MAX_INTERMEDIARY_SALES = 3
-CHIPLET_COST = 100
-RESALE_MARKUP = 1.15
-IC_MAN_MARKUP = 1.40
-FAULTY_PROB = {
-    Trust.TRUSTED: 0.001,
-    Trust.UNTRUSTED: 0.005
-}
-DISCOUNTING_PARAM = {
-    Trust.TRUSTED: 2,
-    Trust.UNTRUSTED: 1
-}
-MD_PARAM = 0.5
-ICM_FIND_FAULT_PROB = 0.85
+@dataclass
+class SimCtx:
+    num_chiplet_man: int = SimDefaults.DEF_NUM_CHIPLET_MAN.value
+    num_chiplet_dist: int = SimDefaults.DEF_NUM_CHIPLET_DIST.value
+    num_ic_man: int = SimDefaults.DEF_NUM_IC_MAN.value
+    num_ic_dist: int = SimDefaults.DEF_NUM_IC_DIST.value
+    num_end_users: int = SimDefaults.DEF_NUM_END_USERS.value
+    num_trusted_consortiums: int = SimDefaults.DEF_NUM_TRUSTED_CONSORTIUMS.value
+    num_untrusted_consortiums: int = SimDefaults.DEF_NUM_UNTRUSTED_CONSORTIUMS.value
+    num_iterations: int = SimDefaults.DEF_NUM_ITERATIONS.value
+    min_chiplets_per_ic: int = SimDefaults.DEF_MIN_CHIPLETS_PER_IC.value
+    max_chiplets_per_ic: int = SimDefaults.DEF_MAX_CHIPLETS_PER_IC.value
+    max_intermediary_sales: int = SimDefaults.DEF_MAX_INTERMEDIARY_SALES.value
+    chiplet_cost: int = SimDefaults.DEF_CHIPLET_COST.value
+    resale_markup: float = SimDefaults.DEF_RESALE_MARKUP.value
+    ic_man_markup: float = SimDefaults.DEF_IC_MAN_MARKUP.value
+    defect_prob: dict[Trust, float] = field(
+        default_factory=lambda: SimDefaults.DEF_DEFECT_PROB.value
+    )
+    icm_find_defect_prob: float = SimDefaults.DEF_ICM_FIND_DEFECT_PROB.value
+    num_chips_per_tx_min: int = SimDefaults.DEF_NUM_CHIPS_PER_TX_MIN.value
+    num_chips_per_tx_max: int = SimDefaults.DEF_NUM_CHIPS_PER_TX_MAX.value
+
+
+@dataclass
+class SimMetadata:
+    ctx: SimCtx
+    randseed: bytes
+    entities: set[Entity]
+
+
+@dataclass
+class IterTranscript:
+    n_iter: int
+    chiplet_prov: dict[int, list[tuple[Entity, float]]]
+    chiplet_defective: dict[int, bool]
+    chiplet_defect_found: dict[int, bool]
+    ic_prov: list[tuple[Entity, float]] | None
 
 
 class Simulation:
-    def __init__(self, args: argparse.Namespace,
-                 logger: logging.Logger, resultpath: pathlib.Path):
-        self.args = args
+    def __init__(self,
+                 name: str,
+                 ctx: SimCtx,
+                 logger: logging.Logger,
+                 processed_dir: pathlib.Path,
+                 randseed: bytes = None,
+                 ):
+        self.name = name
+        self.ctx = ctx
         self.logger = logger
-        self.resultpath = resultpath
-        self.round = 0
-        self.updated_this_round: list[Entity] = []
+        self.processed_dir = processed_dir
+        self.randseed = randseed
+
+        self.iteration = 0
         self._init_rng()
         self._create_consortiums()
         self._init_entities()
         self._log_startup()
 
+        self.write_data(
+            SimMetadata(
+                self.ctx,
+                self.randseed,
+                set(
+                    self.chiplet_manufacturers+self.chiplet_distributors +
+                    self.ic_manufacturers+self.ic_distributors+self.end_users
+                )
+            ),
+            clean=True
+        )
+
     def _init_rng(self):
-        seed = os.urandom(32)
-        self.rng = random.Random(seed)
-        self.logger.info(f"RNG initialized with seed {repr(seed)}")
+        if not self.randseed:
+            self.randseed = os.urandom(32)
+        self.rng = random.Random(self.randseed)
+        self.logger.info(f"RNG initialized with seed {repr(self.randseed)}")
 
     def _create_consortiums(self):
         self.consortiums = []
         self.consortiums.extend(
-            [f"tc_{i}" for i in range(NUM_TRUSTED_CONSORTIUMS)]
+            [f"tc_{i}" for i in range(self.ctx.num_trusted_consortiums)]
         )
         self.consortiums.extend(
-            [f"utc_{i}" for i in range(NUM_UNTRUSTED_CONSORTIUMS)]
+            [f"utc_{i}" for i in range(self.ctx.num_untrusted_consortiums)]
         )
 
     def _init_entities(self):
@@ -139,37 +201,34 @@ class Simulation:
                     consortium=self.rng.choice(consortiums),
                 ) for i in range(count)
             ]
-            for e in elist:
-                self.reputations[e] = Reputation(logger=self.logger)
             return elist
 
-        self.reputations: dict[Entity, Reputation] = {}
         self.chiplet_manufacturers = __init_entities(
-            NUM_CHIPLET_MAN,
+            self.ctx.num_chiplet_man,
             'cm',
             EntityType.CHIPLET_MANUFACTURER,
             self.consortiums,
         )
         self.chiplet_distributors = __init_entities(
-            NUM_CHIPLET_DIST,
+            self.ctx.num_chiplet_dist,
             'cd',
             EntityType.CHIPLET_DISTRIBUTOR,
             self.consortiums,
         )
         self.ic_manufacturers = __init_entities(
-            NUM_IC_MAN,
+            self.ctx.num_ic_man,
             'icm',
             EntityType.IC_MANUFACTURER,
             self.consortiums,
         )
         self.ic_distributors = __init_entities(
-            NUM_IC_DIST,
+            self.ctx.num_ic_dist,
             'icd',
             EntityType.IC_DISTRIBUTOR,
             self.consortiums,
         )
         self.end_users = __init_entities(
-            NUM_END_USERS,
+            self.ctx.num_end_users,
             'eu',
             EntityType.END_USER,
             self.consortiums[:1],  # End users always belong to TC0
@@ -193,82 +252,69 @@ class Simulation:
         self.logger.debug(self.ic_distributors)
         self.logger.debug(self.end_users)
 
-    def _dump_entities(self):
-        for entity, reputation in self.reputations.items():
-            self.logger.debug(
-                f"entity: {entity}\n"
-                f"reputation: {reputation.reputation}\n"
-                f"history: {reputation.history}"
-            )
+    def write_data(self, obj, clean=False):
+        mode = 'wb' if clean else 'ab'
+        with open(self.processed_dir.joinpath(self.name), mode) as outfile:
+            pickle.dump(obj, outfile)
 
-    def _simulate_provenance(self, start: Entity, end: Entity, cost: float,
+    def _simulate_provenance(self,
+                             start: Entity,
+                             end: Entity,
+                             cost: float,
                              intermed: list[Entity],
                              intermed_filtered: list[Entity]):
         assert not (
             start.trust == Trust.TRUSTED and end.trust == Trust.UNTRUSTED
         ), f"{end.name} cannot be untrusted when {start.name} is trusted"
+
         prov_path = [(start, cost)]
-        sell_to = None
-        while True:
-            if prov_path[-1][0].trust == end.trust:
-                # both T/U => intermediate nodes must be too
-                sell_to = self.rng.choice(intermed_filtered+[end])
-            else:
-                sell_to = self.rng.choice(intermed+[end])
-            if sell_to == prov_path[-1][0]:  # Cannot buy from self
-                continue
-            if sell_to == end:
-                # amount=0 as ICM/EU does not resell the chiplet/IC
-                prov_path.append((end, 0))
-                break
-            prov_path.append(
-                (sell_to, round(RESALE_MARKUP*prov_path[-1][1]))
-            )
-            if len(prov_path) > MAX_INTERMEDIARY_SALES+1:
-                prov_path.append((end, 0))
-                break
+        n_intermed = self.rng.randrange(1, self.ctx.max_intermediary_sales)
+
+        for _ in range(n_intermed):
+            while True:
+                if prov_path[-1][0].trust == end.trust:
+                    # both T/U => intermediate nodes must be too
+                    next_intermed = self.rng.choice(intermed_filtered)
+                else:
+                    next_intermed = self.rng.choice(intermed)
+
+                if next_intermed == prov_path[-1][0]:  # Cannot sell to self
+                    continue
+                elif next_intermed == end:  # This should be the last entry
+                    continue
+                else:
+                    prov_path.append(
+                        (next_intermed,
+                         round(self.ctx.resale_markup*prov_path[-1][1]))
+                    )
+                    break
+
+        prov_path.append((end, 0))
         return prov_path
 
-    def penalize(self, prov: list[tuple[Entity, int]]):
-        factor = MD_PARAM
-        for entity, _ in prov[:-1]:  # Reporter does not get penalized
-            amount = self.reputations[entity].reputation*factor
-            self.logger.debug(f"Penalizing {entity.name}")
-            self.reputations[entity].penalize(amount)
-            self.updated_this_round.append(entity)
-            factor /= DISCOUNTING_PARAM[entity.trust]
-
-    def reward(self, prov: list[tuple[Entity, int]]):
-        for entity, amount in prov[:-1]:  # Reporter does not get rewarded
-            self.logger.debug(f"Rewarding {entity.name}")
-            self.reputations[entity].reward(amount)
-            self.updated_this_round.append(entity)
-
-    def write_round_result(self):
-        with open(self.resultpath, '+a') as outfile:
-            for entity in self.updated_this_round:
-                outfile.write(", ".join((
-                    str(self.round),
-                    entity.name,
-                    entity.consortium,
-                    str(self.reputations[entity].reputation),
-                    str(self.reputations[entity].normalized_reputation))
-                ))
-                outfile.write('\n')
-        self.updated_this_round = []
-
-    def simulate_round(self):
-        self.round += 1
-        self.logger.info(f"Starting round {self.round}")
+    def simulate_iteration(self):
+        self.iteration += 1
+        self.logger.info(f"Starting iteration {self.iteration}")
 
         # Chiplet lifecycle starts here
         icm = self.rng.choice(self.ic_manufacturers)
         self.logger.debug(f"IC manufacturer: {icm}")
 
+        # Number of ICs in this "batch" of transactions
+        n_ics = self.rng.randrange(
+            self.ctx.num_chips_per_tx_min,
+            self.ctx.num_chips_per_tx_max
+        )
+        self.logger.debug(f"n_ics: {n_ics}")
+
+        # Number of chiplets per IC
         n_chiplets = self.rng.randrange(
-            MIN_CHIPLETS_PER_IC, MAX_CHIPLETS_PER_IC)
+            self.ctx.min_chiplets_per_ic,
+            self.ctx.max_chiplets_per_ic
+        )
         self.logger.debug(f"n_chiplets: {n_chiplets}")
 
+        # Which CMs produced the chiplets used in this chip?
         if icm.trust == Trust.TRUSTED:
             cms = self.rng.choices(self.chiplet_manufacturers, k=n_chiplets)
         else:
@@ -278,12 +324,13 @@ class Simulation:
             )
         self.logger.debug(f"chiplet manufacturers: {cms}")
 
+        # Simulate the provenance from CMs to ICM
         chiplet_prov = {}
         for cnum in range(n_chiplets):
             chiplet_prov[cnum] = self._simulate_provenance(
                 cms[cnum],
                 icm,
-                CHIPLET_COST,
+                n_ics*self.ctx.chiplet_cost,
                 self.chiplet_distributors,
                 self._cd_filt[icm.trust]
             )
@@ -291,120 +338,132 @@ class Simulation:
                 f"chiplet {cnum} provenance: {chiplet_prov[cnum]}"
             )
 
-        # Were any chiplets faulty?
+        # Were any chiplets defective?
         can_proceed = True
-        faulty: dict[int, bool] = {}
+        chiplet_defective: dict[int, bool] = {}
+        chiplet_defect_found: dict[int, bool] = {}
         for cnum in range(n_chiplets):
-            faulty[cnum] = self.rng.random() < FAULTY_PROB[cms[cnum].trust]
-            self.logger.debug(f"chiplet {cnum} faulty={faulty[cnum]}")
-            if faulty[cnum]:
-                if self.rng.random() < ICM_FIND_FAULT_PROB:
-                    self.logger.debug(f"ICM identified fault; penalizing")
+            chiplet_defective[cnum] = \
+                self.rng.random() < self.ctx.defect_prob[cms[cnum].trust]
+            self.logger.debug(
+                f"chiplet {cnum} defective={chiplet_defective[cnum]}"
+            )
+            if chiplet_defective[cnum]:
+                if self.rng.random() < self.ctx.icm_find_defect_prob:
+                    chiplet_defect_found[cnum] = True
+                    self.logger.debug(f"ICM identified defect; penalizing")
                     can_proceed = False
-                    self.penalize(chiplet_prov[cnum])
                     continue
                 else:
+                    chiplet_defect_found[cnum] = False
                     self.logger.debug(
-                        f"ICM could not identify the fault; passing through to reward"
+                        f"ICM could not identify the defect"
                     )
-            self.reward(chiplet_prov[cnum])
-        if not can_proceed:
-            self.logger.debug(
-                "Faulty chiplet(s) identified, skipping IC lifecycle"
-            )
-            self.write_round_result()
-            return
 
-        # IC lifecycle
-        eu = self.rng.choice(self.end_users)
-        self.logger.debug(f"End user: {eu}")
+        # Simulate IC lifecycle if needed
+        ic_prov = None
+        if can_proceed:
+            eu = self.rng.choice(self.end_users)
+            self.logger.debug(f"End user: {eu}")
 
-        ic_cost = round(
-            IC_MAN_MARKUP*sum(
-                map(
-                    lambda prov: prov[-2][1],
-                    chiplet_prov.values()
+            ic_cost = round(
+                self.ctx.ic_man_markup*sum(
+                    map(
+                        lambda prov: prov[-2][1],
+                        chiplet_prov.values()
+                    )
                 )
             )
-        )
-        ic_prov = self._simulate_provenance(
-            icm, eu, ic_cost, self.ic_distributors, self._icd_filt[eu.trust]
-        )
-        self.logger.debug(f"ic provenance: {ic_prov}")
-
-        # If we got here with zero faulty chiplets, reward
-        # Else penalize entities in IC provenance AND chiplet provenance
-        penalize = list(filter(lambda x: faulty[x] == True, faulty))
-        if not penalize:
-            self.logger.debug(
-                "No faulty chiplets; rewarding IC provenance entities"
+            ic_prov = self._simulate_provenance(
+                icm, eu, ic_cost, self.ic_distributors, self._icd_filt[eu.trust]
             )
-            self.reward(ic_prov)
+            self.logger.debug(f"ic provenance: {ic_prov}")
         else:
             self.logger.debug(
-                "Faulty chiplets; penalizing entities in prov of IC & faulty chiplets"
+                "Defective chiplet(s) identified, skipping IC lifecycle"
             )
-            self.penalize(ic_prov)
-            for cnum in penalize:
-                self.penalize(chiplet_prov[cnum])
 
-        self.write_round_result()
-
-
-def simulate(args: argparse.Namespace):
-    # Set up logging
-    curtime = datetime.strftime(datetime.now(), '%Y%m%d_%H%M%S')
-    log_path = thisdir.joinpath("logs")
-    log_path.mkdir(exist_ok=True)
-    log_path = log_path.joinpath(f"simulation_{curtime}.log")
-    print(f"Writing logs to {log_path}")
-    logging.basicConfig(
-        format='%(asctime)s %(levelname)s {%(module)s} [%(funcName)s] %(message)s',
-        datefmt='%Y-%m-%d %H:%M:%S',
-        filename=str(log_path),
-        encoding='utf-8',
-        level=logging.INFO,
-    )
-
-    # Set up result path
-    resultpath = thisdir.joinpath('results')
-    resultpath.mkdir(exist_ok=True)
-    resultpath = resultpath.joinpath(f"simulation_{curtime}.result")
-    sim = Simulation(args, logging.getLogger(), resultpath)
-
-    # Assumptions
-    # 1. End users always belong to TC0 (since we are calculating trust from TC0's perspective)
-    # 2. End users always purchase from ICDs belonging to TC0
-    # 3. Sell possibilities: CM -> CD, CD -> CD|ICM, ICM -> ICD, ICD -> ICD|EU
-    # 4. Txns can cross from untrusted consortium to trusted, but not vice versa
-    # 5. Faults are only introduced at CM
-    for _ in tqdm(range(NUM_ROUNDS)):
-        sim.simulate_round()
+        self.write_data(
+            IterTranscript(
+                self.iteration,
+                chiplet_prov,
+                chiplet_defective,
+                chiplet_defect_found,
+                ic_prov
+            )
+        )
 
 
-def get_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser()
-
-    # Simulation parameters
-    # parser.add_argument('-n', dest='num_sim_rounds',
-    #                     default=NUM_SIM_ROUNDS_DEFAULT, type=int,
-    #                     help="Number of rounds to run the simulation")
-    # parser.add_argument('-o', dest='out_file',
-    #                     default='sim', type=str,
-    #                     help="Output filename")
-    # parser.add_argument('-i', dest='is_interactive', action='store_const',
-    #                     const=True, default=False,
-    #                     help="Make the simulation interactive")
-
-    return parser
+class SimData:
+    def __init__(self, metadata: SimMetadata):
+        self.metadata = metadata
+        self.iter_transcripts: list[IterTranscript] = []
 
 
-if __name__ == "__main__":
-    profile = cProfile.Profile()
-    profile.enable()
-    parser = get_parser()
-    args = parser.parse_args()
-    simulate(args)
-    profile.disable()
-    stats = pstats.Stats(profile).strip_dirs().sort_stats('cumtime')
-    stats.print_stats(10)
+def load_sim_data(path: pathlib.Path):
+    with open(path, 'rb') as f:
+        try:
+            metadata = pickle.load(f)
+            assert type(metadata) == SimMetadata, "Corrupted sim data file"
+            sim_data = SimData(metadata)
+        except (EOFError, AssertionError):
+            raise
+        while True:
+            try:
+                iter_transcript = pickle.load(f)
+                assert type(iter_transcript) == IterTranscript, \
+                    "Corrupted sim data file"
+                sim_data.iter_transcripts.append(iter_transcript)
+            except AssertionError:
+                raise
+            except EOFError:
+                break
+    return sim_data
+
+
+MD_PARAM_DEFAULT = 0.001
+DISCOUNTING_PARAM_DEFAULT = {Trust.TRUSTED: 2, Trust.UNTRUSTED: 1}
+
+
+class ReputationSimulator:
+    def __init__(self,
+                 sim_data: SimData,
+                 md_param: float = MD_PARAM_DEFAULT,
+                 discounting_param: dict[Trust, int] = DISCOUNTING_PARAM_DEFAULT):
+        self.sim_data = sim_data
+        self.md_param = md_param
+        self.discounting_param = discounting_param
+        self.reputations = {e: Reputation()
+                            for e in self.sim_data.metadata.entities}
+        self.calculate_reputation()
+
+    def calculate_reputation(self):
+        for iter_transcript in tqdm(self.sim_data.iter_transcripts):
+            # Chiplet lifecycle
+            for cnum, prov in iter_transcript.chiplet_prov.items():
+                if cnum not in iter_transcript.chiplet_defect_found:
+                    self.reward(iter_transcript.n_iter, prov)
+                else:
+                    self.penalize(iter_transcript.n_iter, prov)
+            if not iter_transcript.ic_prov:
+                continue
+            # IC lifecycle
+            if (len(list(filter(None, iter_transcript.chiplet_defective.values()))) ==
+                    len(list(filter(None, iter_transcript.chiplet_defect_found.values())))):
+                self.reward(iter_transcript.n_iter, iter_transcript.ic_prov)
+            else:
+                self.penalize(iter_transcript.n_iter, iter_transcript.ic_prov)
+
+    def penalize(self, n_iter: int, prov: list[tuple[Entity, int]]):
+        factor = self.md_param
+        # Penalize everyone on the provenance path except the reporter
+        for entity, ideal_reward_amount in prov[:-1]:
+            self.reputations[entity].penalize(
+                n_iter, factor, ideal_reward_amount
+            )
+            factor /= self.discounting_param[entity.trust]
+
+    def reward(self, n_iter: int, prov: list[tuple[Entity, int]]):
+        # Reward everyone on the provenance path except the reporter
+        for entity, amount in prov[:-1]:
+            self.reputations[entity].reward(n_iter, amount)
